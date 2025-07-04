@@ -230,3 +230,113 @@
 (define-read-only (calculate-interest (loan-amount uint))
   (/ (* loan-amount INTEREST_RATE) u100)
 )
+
+(define-map analytics-data
+  (string-ascii 20)
+  uint
+)
+
+(define-map monthly-stats
+  uint
+  {
+    loans-created: uint,
+    loans-approved: uint,
+    loans-repaid: uint,
+    loans-liquidated: uint,
+    total-volume: uint,
+    total-interest: uint
+  }
+)
+
+(define-data-var current-month uint u0)
+
+(define-private (get-month-key)
+  (/ stacks-block-height u4320)
+)
+
+(define-private (update-analytics (key (string-ascii 20)) (increment uint))
+  (let
+    (
+      (current-value (default-to u0 (map-get? analytics-data key)))
+    )
+    (map-set analytics-data key (+ current-value increment))
+  )
+)
+
+(define-private (update-monthly-stats (stat-type (string-ascii 20)) (amount uint))
+  (let
+    (
+      (month-key (get-month-key))
+      (current-stats (default-to {
+        loans-created: u0,
+        loans-approved: u0,
+        loans-repaid: u0,
+        loans-liquidated: u0,
+        total-volume: u0,
+        total-interest: u0
+      } (map-get? monthly-stats month-key)))
+    )
+    (if (is-eq stat-type "created")
+      (map-set monthly-stats month-key (merge current-stats { 
+        loans-created: (+ (get loans-created current-stats) u1),
+        total-volume: (+ (get total-volume current-stats) amount)
+      }))
+      (if (is-eq stat-type "approved")
+        (map-set monthly-stats month-key (merge current-stats { 
+          loans-approved: (+ (get loans-approved current-stats) u1)
+        }))
+        (if (is-eq stat-type "repaid")
+          (map-set monthly-stats month-key (merge current-stats { 
+            loans-repaid: (+ (get loans-repaid current-stats) u1),
+            total-interest: (+ (get total-interest current-stats) amount)
+          }))
+          (if (is-eq stat-type "liquidated")
+            (map-set monthly-stats month-key (merge current-stats { 
+              loans-liquidated: (+ (get loans-liquidated current-stats) u1)
+            }))
+            true
+          )
+        )
+      )
+    )
+  )
+)
+
+(define-read-only (get-analytics-metric (key (string-ascii 20)))
+  (default-to u0 (map-get? analytics-data key))
+)
+
+(define-read-only (get-monthly-stats (month uint))
+  (map-get? monthly-stats month)
+)
+
+(define-read-only (get-current-month-stats)
+  (get-monthly-stats (get-month-key))
+)
+
+(define-read-only (get-pool-utilization)
+  (let
+    (
+      (total-loans (get-analytics-metric "total-loans"))
+      (pool-balance (var-get total-pool-balance))
+    )
+    (if (> pool-balance u0)
+      (/ (* total-loans u100) (+ total-loans pool-balance))
+      u0
+    )
+  )
+)
+
+(define-read-only (calculate-success-rate)
+  (let
+    (
+      (total-repaid (get-analytics-metric "loans-repaid"))
+      (total-liquidated (get-analytics-metric "loans-liquidated"))
+      (total-closed (+ total-repaid total-liquidated))
+    )
+    (if (> total-closed u0)
+      (/ (* total-repaid u100) total-closed)
+      u100
+    )
+  )
+)
