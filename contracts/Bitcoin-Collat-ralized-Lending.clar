@@ -340,3 +340,88 @@
     )
   )
 )
+
+(define-constant ERR_EXTENSION_NOT_ALLOWED (err u110))
+(define-constant ERR_LOAN_OVERDUE_NO_EXTENSION (err u111))
+(define-constant ERR_MAX_EXTENSIONS_REACHED (err u112))
+
+(define-constant EXTENSION_FEE_RATE u3)
+(define-constant EXTENSION_DURATION u144)
+(define-constant MAX_EXTENSIONS u3)
+
+(define-map loan-extensions
+  uint
+  {
+    extensions-count: uint,
+    total-extension-fees: uint,
+    last-extension-block: uint
+  }
+)
+
+(define-public (extend-loan (loan-id uint))
+  (let
+    (
+      (loan (unwrap! (map-get? loans loan-id) ERR_LOAN_NOT_FOUND))
+      (extension-info (default-to {
+        extensions-count: u0,
+        total-extension-fees: u0,
+        last-extension-block: u0
+      } (map-get? loan-extensions loan-id)))
+      (extension-fee (/ (* (get loan-amount loan) EXTENSION_FEE_RATE) u100))
+      (new-due-block (+ (get due-block loan) EXTENSION_DURATION))
+      (current-extensions (get extensions-count extension-info))
+    )
+    (asserts! (is-eq tx-sender (get borrower loan)) ERR_UNAUTHORIZED)
+    (asserts! (is-eq (get status loan) "active") ERR_LOAN_NOT_ACTIVE)
+    (asserts! (<= stacks-block-height (get due-block loan)) ERR_LOAN_OVERDUE_NO_EXTENSION)
+    (asserts! (< current-extensions MAX_EXTENSIONS) ERR_MAX_EXTENSIONS_REACHED)
+    
+    (try! (stx-transfer? extension-fee tx-sender (as-contract tx-sender)))
+    
+    (map-set loans loan-id (merge loan { due-block: new-due-block }))
+    (map-set loan-extensions loan-id {
+      extensions-count: (+ current-extensions u1),
+      total-extension-fees: (+ (get total-extension-fees extension-info) extension-fee),
+      last-extension-block: stacks-block-height
+    })
+    
+    (var-set total-pool-balance (+ (var-get total-pool-balance) extension-fee))
+    (ok {
+      new-due-block: new-due-block,
+      extension-fee: extension-fee,
+      extensions-remaining: (- MAX_EXTENSIONS (+ current-extensions u1))
+    })
+  )
+)
+
+(define-read-only (get-extension-info (loan-id uint))
+  (map-get? loan-extensions loan-id)
+)
+
+(define-read-only (calculate-extension-cost (loan-id uint))
+  (match (map-get? loans loan-id)
+    loan (ok (/ (* (get loan-amount loan) EXTENSION_FEE_RATE) u100))
+    ERR_LOAN_NOT_FOUND
+  )
+)
+
+(define-read-only (can-extend-loan (loan-id uint))
+  (match (map-get? loans loan-id)
+    loan
+    (let
+      (
+        (extension-info (default-to {
+          extensions-count: u0,
+          total-extension-fees: u0,
+          last-extension-block: u0
+        } (map-get? loan-extensions loan-id)))
+      )
+      (and
+        (is-eq (get status loan) "active")
+        (<= stacks-block-height (get due-block loan))
+        (< (get extensions-count extension-info) MAX_EXTENSIONS)
+      )
+    )
+    false
+  )
+)
